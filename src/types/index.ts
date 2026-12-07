@@ -1,4 +1,10 @@
-export type ReimbursementStatus = 'Not Applicable' | 'Pending Approval' | 'Approved' | 'Reimbursed' | 'Rejected';
+export type ReimbursementStatus =
+  | 'Not Applicable'
+  | 'Pending Approval'
+  | 'Approved'
+  | 'Partially Reimbursed'
+  | 'Reimbursed'
+  | 'Rejected';
 export type PaymentMethod = 'Cash' | 'UPI' | 'Credit Card' | 'Debit Card' | 'Bank Transfer' | 'Other';
 export type PaidBy = 'Company' | 'Employee';
 
@@ -13,10 +19,11 @@ export interface Expense {
   paymentMethod: PaymentMethod;
   amount: number;
   
-  // New Reimbursement System Fields
+  // Reimbursement System Fields
   paidBy: PaidBy;
   reimbursementStatus: ReimbursementStatus;
   reimbursementAmount?: number;
+  reimbursementReceivedAmount?: number;
   reimbursedDate?: string;
   
   notes?: string;

@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useExpenses } from '../store/ExpenseContext';
 import { formatCurrency } from '../utils/formatters';
+import { getReimbursementSummary, roundCurrency } from '../utils/reimbursement';
 import { 
   IndianRupee, 
   ArrowUpRight,
@@ -56,18 +57,23 @@ const Dashboard: React.FC = () => {
       } else if (exp.paidBy === 'Employee') {
         employeePaid += exp.amount;
         
-        const rAmount = exp.reimbursementAmount || 0;
+        const { receivedAmount, remainingOwed } = getReimbursementSummary(exp);
 
         if (exp.reimbursementStatus === 'Pending Approval') {
-          pendingApprovals += rAmount;
-          owedToEmployees += rAmount;
+          pendingApprovals = roundCurrency(pendingApprovals + remainingOwed);
+          owedToEmployees = roundCurrency(owedToEmployees + remainingOwed);
         } else if (exp.reimbursementStatus === 'Approved') {
-          approvedNotReimbursed += rAmount;
-          owedToEmployees += rAmount;
+          approvedNotReimbursed = roundCurrency(approvedNotReimbursed + remainingOwed);
+          owedToEmployees = roundCurrency(owedToEmployees + remainingOwed);
+        } else if (exp.reimbursementStatus === 'Partially Reimbursed') {
+          owedToEmployees = roundCurrency(owedToEmployees + remainingOwed);
+          if (exp.reimbursedDate && exp.reimbursedDate.startsWith(currentMonthPrefix)) {
+            reimbursedThisMonth = roundCurrency(reimbursedThisMonth + receivedAmount);
+          }
         } else if (exp.reimbursementStatus === 'Reimbursed') {
           // Check if it was reimbursed this month
           if (exp.reimbursedDate && exp.reimbursedDate.startsWith(currentMonthPrefix)) {
-            reimbursedThisMonth += rAmount;
+            reimbursedThisMonth = roundCurrency(reimbursedThisMonth + receivedAmount);
           }
         }
       }
@@ -96,16 +102,19 @@ const Dashboard: React.FC = () => {
         const emp = exp.employee || 'Unknown';
         if (!data[emp]) data[emp] = { pending: 0, approved: 0, reimbursed: 0, owed: 0 };
         
-        const rAmount = exp.reimbursementAmount || 0;
+        const { receivedAmount, remainingOwed } = getReimbursementSummary(exp);
         
         if (exp.reimbursementStatus === 'Pending Approval') {
-          data[emp].pending += rAmount;
-          data[emp].owed += rAmount;
+          data[emp].pending = roundCurrency(data[emp].pending + remainingOwed);
+          data[emp].owed = roundCurrency(data[emp].owed + remainingOwed);
         } else if (exp.reimbursementStatus === 'Approved') {
-          data[emp].approved += rAmount;
-          data[emp].owed += rAmount;
+          data[emp].approved = roundCurrency(data[emp].approved + remainingOwed);
+          data[emp].owed = roundCurrency(data[emp].owed + remainingOwed);
+        } else if (exp.reimbursementStatus === 'Partially Reimbursed') {
+          data[emp].reimbursed = roundCurrency(data[emp].reimbursed + receivedAmount);
+          data[emp].owed = roundCurrency(data[emp].owed + remainingOwed);
         } else if (exp.reimbursementStatus === 'Reimbursed') {
-          data[emp].reimbursed += rAmount;
+          data[emp].reimbursed = roundCurrency(data[emp].reimbursed + receivedAmount);
         }
       }
     });

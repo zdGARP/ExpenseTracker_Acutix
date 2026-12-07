@@ -40,31 +40,55 @@ export const toDbExpense = (expense: Expense) => ({
   reimbursement_amount: (expense.reimbursementAmount !== undefined && expense.reimbursementAmount !== null)
     ? Number(expense.reimbursementAmount)
     : null,
+  reimbursement_received_amount: (expense.reimbursementReceivedAmount !== undefined && expense.reimbursementReceivedAmount !== null)
+    ? Number(expense.reimbursementReceivedAmount)
+    : 0,
   reimbursed_date: expense.reimbursedDate || null,
   notes: expense.notes || null,
   receipt: expense.receipt || null,
 });
 
 // Helper to convert a database row to an in-memory Expense
-export const fromDbExpense = (row: any): Expense => ({
-  id: String(row.id),
-  date: String(row.date),
-  employee: String(row.employee || ''),
-  department: row.department ? String(row.department) : undefined,
-  category: String(row.category || 'Miscellaneous'),
-  description: String(row.description || ''),
-  vendor: String(row.vendor || ''),
-  paymentMethod: (row.payment_method || row.paymentMethod || 'UPI'),
-  amount: Number(row.amount || 0),
-  paidBy: (row.paid_by || row.paidBy || 'Company'),
-  reimbursementStatus: (row.reimbursement_status || row.reimbursementStatus || 'Not Applicable'),
-  reimbursementAmount: (row.reimbursement_amount !== null && row.reimbursement_amount !== undefined)
+export const fromDbExpense = (row: any): Expense => {
+  const status = (row.reimbursement_status || row.reimbursementStatus || 'Not Applicable');
+  const reimbAmt = (row.reimbursement_amount !== null && row.reimbursement_amount !== undefined)
     ? Number(row.reimbursement_amount)
-    : (row.reimbursementAmount !== undefined ? Number(row.reimbursementAmount) : undefined),
-  reimbursedDate: row.reimbursed_date || row.reimbursedDate || undefined,
-  notes: row.notes ? String(row.notes) : undefined,
-  receipt: row.receipt ? String(row.receipt) : undefined,
-});
+    : (row.reimbursementAmount !== undefined ? Number(row.reimbursementAmount) : undefined);
+
+  const rawReceived = row.reimbursement_received_amount ?? row.reimbursementReceivedAmount;
+  let receivedAmt: number | undefined;
+  if (rawReceived !== null && rawReceived !== undefined && Number.isFinite(Number(rawReceived))) {
+    const parsedReceived = Number(rawReceived);
+    if (status === 'Reimbursed' && parsedReceived === 0 && reimbAmt && reimbAmt > 0) {
+      receivedAmt = reimbAmt;
+    } else {
+      receivedAmt = parsedReceived;
+    }
+  } else if (status === 'Reimbursed' && reimbAmt !== undefined) {
+    receivedAmt = reimbAmt;
+  } else {
+    receivedAmt = 0;
+  }
+
+  return {
+    id: String(row.id),
+    date: String(row.date),
+    employee: String(row.employee || ''),
+    department: row.department ? String(row.department) : undefined,
+    category: String(row.category || 'Miscellaneous'),
+    description: String(row.description || ''),
+    vendor: String(row.vendor || ''),
+    paymentMethod: (row.payment_method || row.paymentMethod || 'UPI'),
+    amount: Number(row.amount || 0),
+    paidBy: (row.paid_by || row.paidBy || 'Company'),
+    reimbursementStatus: status,
+    reimbursementAmount: reimbAmt,
+    reimbursementReceivedAmount: receivedAmt,
+    reimbursedDate: row.reimbursed_date || row.reimbursedDate || undefined,
+    notes: row.notes ? String(row.notes) : undefined,
+    receipt: row.receipt ? String(row.receipt) : undefined,
+  };
+};
 
 // Helper to convert a database row to an in-memory Category
 export const fromDbCategory = (row: any): Category => ({

@@ -11,13 +11,18 @@ import {
   fromDbSettings 
 } from '../lib/supabase';
 
+export interface OperationResult {
+  success: boolean;
+  error?: string;
+}
+
 interface AppContextType {
   expenses: Expense[];
   categories: Category[];
   settings: Settings;
   notifications: NotificationItem[];
-  addExpense: (expense: Omit<Expense, 'id'>) => Promise<void> | void;
-  updateExpense: (expense: Expense) => Promise<void> | void;
+  addExpense: (expense: Omit<Expense, 'id'>) => Promise<OperationResult>;
+  updateExpense: (expense: Expense) => Promise<OperationResult>;
   deleteExpense: (id: string) => Promise<void> | void;
   addCategory: (category: Omit<Category, 'id'>) => Promise<void> | void;
   updateCategory: (category: Category) => Promise<void> | void;
@@ -245,7 +250,17 @@ export const ExpenseProvider: React.FC<{ children: ReactNode }> = ({ children })
     setNotifications(prev => prev.map(n => ({ ...n, read: true })));
   };
 
-  const addExpense = async (expenseData: Omit<Expense, 'id'>) => {
+  const formatSupabaseError = (err: { message?: string; code?: string } | unknown): string => {
+    const msg = typeof err === 'object' && err !== null && 'message' in err
+      ? String((err as { message?: string }).message || '')
+      : String(err || '');
+    if (msg.includes('reimbursement_received_amount')) {
+      return "Database column 'reimbursement_received_amount' is missing in Supabase. Please run the updated SQL migration in Supabase SQL Editor and retry.";
+    }
+    return msg || 'Failed to save changes to Supabase. Please check your connection and try again.';
+  };
+
+  const addExpense = async (expenseData: Omit<Expense, 'id'>): Promise<OperationResult> => {
     let maxAx = 0;
     expenses.forEach(exp => {
       if (exp.id.startsWith('AX')) {
@@ -256,41 +271,51 @@ export const ExpenseProvider: React.FC<{ children: ReactNode }> = ({ children })
     const newId = `AX${String(maxAx + 1).padStart(3, '0')}`;
     const newExpense: Expense = { ...expenseData, id: newId };
 
-    // Optimistic local update
-    setExpenses(prev => [newExpense, ...prev.filter(e => e.id !== newId)]);
-    addNotification(`New expense ${newId} added by ${expenseData.employee}`);
-
-    // Persist directly to Supabase
+    // Persist directly to Supabase before committing state
     try {
       const dbRow = toDbExpense(newExpense);
-      const { error } = await supabase.from('expenses').insert(dbRow);
+      const { data, error } = await supabase
+        .from('expenses')
+        .insert(dbRow)
+        .select()
+        .single();
       if (error) {
-        console.warn('Supabase insert notice:', error.message);
+        console.warn('Supabase insert error:', error.message);
+        return { success: false, error: formatSupabaseError(error) };
       }
+      const savedExpense = data ? fromDbExpense(data) : newExpense;
+      setExpenses(prev => [savedExpense, ...prev.filter(e => e.id !== savedExpense.id)]);
+      addNotification(`New expense ${savedExpense.id} added by ${savedExpense.employee}`);
+      return { success: true };
     } catch (err) {
       console.warn('Error saving expense to Supabase:', err);
+      return { success: false, error: formatSupabaseError(err) };
     }
   };
 
-  const updateExpense = async (updatedExpense: Expense) => {
-    // Optimistic local update
-    setExpenses(prev =>
-      prev.map(exp => (exp.id === updatedExpense.id ? updatedExpense : exp))
-    );
-    addNotification(`Expense ${updatedExpense.id} updated`);
-
-    // Persist directly to Supabase
+  const updateExpense = async (updatedExpense: Expense): Promise<OperationResult> => {
+    // Persist directly to Supabase first so failed updates preserve existing saved state
     try {
       const dbRow = toDbExpense(updatedExpense);
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('expenses')
         .update(dbRow)
-        .eq('id', updatedExpense.id);
+        .eq('id', updatedExpense.id)
+        .select()
+        .single();
       if (error) {
-        console.warn('Supabase update notice:', error.message);
+        console.warn('Supabase update error:', error.message);
+        return { success: false, error: formatSupabaseError(error) };
       }
+      const savedExpense = data ? fromDbExpense(data) : updatedExpense;
+      setExpenses(prev =>
+        prev.map(exp => (exp.id === savedExpense.id ? savedExpense : exp))
+      );
+      addNotification(`Expense ${savedExpense.id} updated`);
+      return { success: true };
     } catch (err) {
       console.warn('Error updating expense in Supabase:', err);
+      return { success: false, error: formatSupabaseError(err) };
     }
   };
 

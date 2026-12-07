@@ -3,7 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { useExpenses, useCategories } from '../store/ExpenseContext';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import { format } from 'date-fns';
-import { Search, Filter, X, Trash2, Edit2, ChevronUp, ChevronDown, ChevronsUpDown, ChevronLeft, ChevronRight, User, Building2, CheckCircle, FileText, Plus } from 'lucide-react';
+import { Search, Filter, X, Trash2, Edit2, ChevronUp, ChevronDown, ChevronsUpDown, ChevronLeft, ChevronRight, User, Building2, CheckCircle, FileText, Plus, Check, AlertCircle } from 'lucide-react';
+import type { Expense } from '../types';
+import { getReimbursementSummary, canQuickReimburse, buildFullReimbursementUpdate } from '../utils/reimbursement';
 import EditExpenseModal from '../components/EditExpenseModal';
 import Calculator from '../components/Calculator';
 
@@ -11,7 +13,7 @@ type SortField = 'date' | 'employee' | 'amount' | 'status' | 'paidBy';
 type SortDirection = 'asc' | 'desc';
 
 const Expenses: React.FC = () => {
-  const { expenses, deleteExpense } = useExpenses();
+  const { expenses, updateExpense, deleteExpense } = useExpenses();
   const { categories } = useCategories();
   const navigate = useNavigate();
 
@@ -94,6 +96,7 @@ const Expenses: React.FC = () => {
   const StatusBadge = ({ status }: { status: string }) => {
     let bgClass = "bg-[var(--surface-hover)] text-[var(--text-secondary)]";
     if (status === 'Reimbursed') bgClass = "bg-[var(--success-bg)] text-[var(--success-text)]";
+    else if (status === 'Partially Reimbursed') bgClass = "bg-[var(--pastel-purple)] text-purple-700 dark:text-purple-300";
     else if (status === 'Pending Approval') bgClass = "bg-[var(--pastel-amber)] text-[var(--warning-text)]";
     else if (status === 'Approved') bgClass = "bg-[var(--info-bg)] text-[var(--info-text)]";
     else if (status === 'Rejected') bgClass = "bg-[var(--danger-bg)] text-[var(--danger)]";
@@ -102,6 +105,9 @@ const Expenses: React.FC = () => {
   };
 
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [reimburseConfirmExpense, setReimburseConfirmExpense] = useState<Expense | null>(null);
+  const [isReimbursing, setIsReimbursing] = useState(false);
+  const [reimburseError, setReimburseError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = (message: string) => {
@@ -115,6 +121,24 @@ const Expenses: React.FC = () => {
       showToast('Expense deleted successfully.');
       setDeleteConfirmId(null);
     }
+  };
+
+  const confirmQuickReimburse = async () => {
+    if (!reimburseConfirmExpense || isReimbursing) return;
+    setIsReimbursing(true);
+    setReimburseError(null);
+
+    const updated = buildFullReimbursementUpdate(reimburseConfirmExpense);
+    const result = await updateExpense(updated);
+    setIsReimbursing(false);
+
+    if (!result.success) {
+      setReimburseError(result.error || 'Failed to mark expense as reimbursed. Please try again.');
+      return;
+    }
+
+    setReimburseConfirmExpense(null);
+    showToast('Expense marked as reimbursed successfully.');
   };
 
   return (
@@ -192,6 +216,7 @@ const Expenses: React.FC = () => {
                 <option value="Not Applicable">Not Applicable</option>
                 <option value="Pending Approval">Pending Approval</option>
                 <option value="Approved">Approved</option>
+                <option value="Partially Reimbursed">Partially Reimbursed</option>
                 <option value="Reimbursed">Reimbursed</option>
                 <option value="Rejected">Rejected</option>
               </select>
@@ -232,7 +257,8 @@ const Expenses: React.FC = () => {
               <tbody>
                 {paginatedExpenses.map((exp) => {
                   const isEmployeePaid = exp.paidBy === 'Employee';
-                  const owesAmount = isEmployeePaid && ['Pending Approval', 'Approved'].includes(exp.reimbursementStatus) ? (exp.reimbursementAmount || 0) : 0;
+                  const { receivedAmount, remainingOwed } = getReimbursementSummary(exp);
+                  const showQuickReimburse = canQuickReimburse(exp);
                   
                   return (
                     <tr 
@@ -275,10 +301,18 @@ const Expenses: React.FC = () => {
                           {isEmployeePaid ? (
                             <>
                               <StatusBadge status={exp.reimbursementStatus} />
-                              {owesAmount > 0 ? (
-                                <div className="text-xs font-bold text-orange-600 mt-0.5">Owes: {formatCurrency(owesAmount)}</div>
+                              {exp.reimbursementStatus === 'Partially Reimbursed' ? (
+                                <div className="text-xs space-y-0.5 mt-0.5">
+                                  <div className="font-semibold text-[var(--success-text)]">Received: {formatCurrency(receivedAmount)}</div>
+                                  <div className="font-bold text-orange-600 dark:text-orange-400">Owes: {formatCurrency(remainingOwed)}</div>
+                                </div>
                               ) : exp.reimbursementStatus === 'Reimbursed' ? (
-                                <div className="text-xs font-bold text-green-600 mt-0.5">Settled</div>
+                                <div className="text-xs space-y-0.5 mt-0.5">
+                                  <div className="font-semibold text-[var(--success-text)]">Received: {formatCurrency(receivedAmount)}</div>
+                                  <div className="font-medium text-[var(--text-secondary)]">Owes: {formatCurrency(0)}</div>
+                                </div>
+                              ) : remainingOwed > 0 ? (
+                                <div className="text-xs font-bold text-orange-600 dark:text-orange-400 mt-0.5">Owes: {formatCurrency(remainingOwed)}</div>
                               ) : null}
                             </>
                           ) : (
@@ -287,7 +321,20 @@ const Expenses: React.FC = () => {
                         </div>
                       </td>
                       <td className="p-3 pr-6 align-top pt-4">
-                        <div className="flex gap-2 justify-center">
+                        <div className="flex gap-2 justify-center items-center">
+                          {showQuickReimburse && (
+                            <button
+                              className="p-1.5 text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/15 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 active:scale-95 transition-all rounded-lg shadow-sm"
+                              title="Mark as Reimbursed"
+                              aria-label="Mark as Reimbursed"
+                              onClick={() => {
+                                setReimburseError(null);
+                                setReimburseConfirmExpense(exp);
+                              }}
+                            >
+                              <Check size={16} />
+                            </button>
+                          )}
                           <button 
                             className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--primary)] transition-colors rounded-lg hover:bg-[var(--primary-light)] bg-[var(--surface-color)] shadow-sm" 
                             title="Edit expense"
@@ -343,8 +390,78 @@ const Expenses: React.FC = () => {
       <EditExpenseModal 
         expenseId={editModalId} 
         onClose={() => setEditModalId(null)}
-        onSuccess={() => showToast('Expense updated successfully.')}
+        onSuccess={(msg) => showToast(msg || 'Expense updated successfully.')}
       />
+
+      {reimburseConfirmExpense && (() => {
+        const summary = getReimbursementSummary(reimburseConfirmExpense);
+        return (
+          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50 animate-in fade-in duration-200 p-4">
+            <div className="bg-[var(--surface-color)] rounded-[var(--radius-lg)] shadow-[var(--shadow-lg)] p-6 max-w-md w-full border border-[var(--border-color)]">
+              <div className="flex items-center gap-3 mb-3">
+                <div className="w-9 h-9 rounded-full bg-[var(--success-bg)] text-[var(--success-text)] flex items-center justify-center shrink-0">
+                  <Check size={18} />
+                </div>
+                <h3 className="text-lg font-bold text-[var(--text-main)]">Mark this expense as fully reimbursed?</h3>
+              </div>
+
+              <div className="rounded-xl bg-[var(--surface-hover)] border border-[var(--border-light)] p-4 mb-4 space-y-2 text-sm">
+                <div className="font-semibold text-[var(--text-main)] truncate" title={reimburseConfirmExpense.description}>
+                  {reimburseConfirmExpense.description}
+                </div>
+                <div className="text-xs text-[var(--text-secondary)] mb-2">
+                  Employee: <span className="font-medium text-[var(--text-main)]">{reimburseConfirmExpense.employee}</span>
+                </div>
+                <div className="pt-2 border-t border-[var(--border-light)] space-y-1.5">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--text-secondary)]">Total reimbursement:</span>
+                    <span className="font-semibold text-[var(--text-main)]">{formatCurrency(summary.totalReimbursement)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--text-secondary)]">Already received:</span>
+                    <span className="font-semibold text-[var(--success-text)]">{formatCurrency(summary.receivedAmount)}</span>
+                  </div>
+                  <div className="flex justify-between pt-1.5 border-t border-[var(--border-light)]">
+                    <span className="font-medium text-[var(--text-main)]">Remaining amount owed:</span>
+                    <span className="font-bold text-orange-600 dark:text-orange-400">{formatCurrency(summary.remainingOwed)}</span>
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-sm text-[var(--text-secondary)] mb-4">
+                Confirming will record the remaining <span className="font-semibold text-[var(--text-main)]">{formatCurrency(summary.remainingOwed)}</span> as received.
+              </p>
+
+              {reimburseError && (
+                <div className="mb-4 p-3 rounded-lg bg-[var(--danger-bg)] text-[var(--danger-text)] text-xs font-medium flex items-center gap-2 border border-[var(--danger)]/30">
+                  <AlertCircle size={15} className="shrink-0" />
+                  <span>{reimburseError}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-3">
+                <button
+                  className="btn btn-secondary px-4"
+                  onClick={() => {
+                    setReimburseConfirmExpense(null);
+                    setReimburseError(null);
+                  }}
+                  disabled={isReimbursing}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="btn bg-emerald-600 hover:bg-emerald-700 text-white px-5 shadow-sm disabled:opacity-60"
+                  onClick={confirmQuickReimburse}
+                  disabled={isReimbursing}
+                >
+                  {isReimbursing ? 'Saving...' : 'Confirm Reimbursement'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {deleteConfirmId && (
         <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50 animate-in fade-in duration-200">

@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useExpenses, useCategories } from '../store/ExpenseContext';
 import { formatCurrency } from '../utils/formatters';
+import { getReimbursementSummary, roundCurrency } from '../utils/reimbursement';
 import { Download, FileSpreadsheet, CheckCircle, Filter, X, Building2, Wallet, Clock, CheckSquare } from 'lucide-react';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
@@ -67,19 +68,19 @@ const Reports: React.FC = () => {
         { header: 'Amount', key: 'amount', width: 15, style: { numFmt: currencyFormat } },
         { header: 'Payment Method', key: 'method', width: 18 },
         { header: 'Paid By', key: 'paidBy', width: 15 },
-        { header: 'Reimbursement Status', key: 'reimbStatus', width: 20 },
-        { header: 'Reimbursement Amount', key: 'reimbAmount', width: 20, style: { numFmt: currencyFormat } },
+        { header: 'Reimbursement Status', key: 'reimbStatus', width: 22 },
+        { header: 'Total Reimbursement', key: 'reimbAmount', width: 20, style: { numFmt: currencyFormat } },
+        { header: 'Amount Received', key: 'received', width: 18, style: { numFmt: currencyFormat } },
         { header: 'Amount Owed', key: 'owed', width: 15, style: { numFmt: currencyFormat } },
         { header: 'Reimbursed Date', key: 'rDate', width: 15 },
         { header: 'Notes', key: 'notes', width: 30 }
       ];
 
       wsDetails.getRow(1).eachCell((cell) => { cell.fill = headerFill; cell.font = headerFont; cell.border = borderStyle; });
-      wsDetails.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 14 } };
+      wsDetails.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 15 } };
 
       dataToExport.forEach(exp => {
-        const isEmp = exp.paidBy === 'Employee';
-        const owesAmount = isEmp && ['Pending Approval', 'Approved'].includes(exp.reimbursementStatus) ? (exp.reimbursementAmount || 0) : 0;
+        const { totalReimbursement, receivedAmount, remainingOwed } = getReimbursementSummary(exp);
         
         wsDetails.addRow({
           id: exp.id,
@@ -92,24 +93,30 @@ const Reports: React.FC = () => {
           method: exp.paymentMethod,
           paidBy: exp.paidBy,
           reimbStatus: exp.reimbursementStatus,
-          reimbAmount: exp.reimbursementAmount || 0,
-          owed: owesAmount,
+          reimbAmount: totalReimbursement,
+          received: receivedAmount,
+          owed: remainingOwed,
           rDate: exp.reimbursedDate ? exp.reimbursedDate.split('-').reverse().join('/') : '',
           notes: exp.notes || ''
         }).eachCell((cell) => { cell.border = borderStyle; });
       });
 
       // --- Sheet 2: Expense Summary ---
-      let totalAmount = 0, companyPaid = 0, empPaid = 0, pending = 0, approved = 0, reimbursed = 0;
+      let totalAmount = 0, companyPaid = 0, empPaid = 0, pending = 0, approved = 0, partialOwed = 0, reimbursed = 0;
       dataToExport.forEach(e => {
-        totalAmount += e.amount;
-        if(e.paidBy === 'Company') companyPaid += e.amount;
+        totalAmount = roundCurrency(totalAmount + e.amount);
+        if (e.paidBy === 'Company') companyPaid = roundCurrency(companyPaid + e.amount);
         else {
-          empPaid += e.amount;
-          const rAmount = e.reimbursementAmount || 0;
-          if (e.reimbursementStatus === 'Pending Approval') pending += rAmount;
-          else if (e.reimbursementStatus === 'Approved') approved += rAmount;
-          else if (e.reimbursementStatus === 'Reimbursed') reimbursed += rAmount;
+          empPaid = roundCurrency(empPaid + e.amount);
+          const { receivedAmount, remainingOwed } = getReimbursementSummary(e);
+          if (e.reimbursementStatus === 'Pending Approval') pending = roundCurrency(pending + remainingOwed);
+          else if (e.reimbursementStatus === 'Approved') approved = roundCurrency(approved + remainingOwed);
+          else if (e.reimbursementStatus === 'Partially Reimbursed') {
+            partialOwed = roundCurrency(partialOwed + remainingOwed);
+            reimbursed = roundCurrency(reimbursed + receivedAmount);
+          } else if (e.reimbursementStatus === 'Reimbursed') {
+            reimbursed = roundCurrency(reimbursed + receivedAmount);
+          }
         }
       });
 
@@ -121,11 +128,12 @@ const Reports: React.FC = () => {
         { metric: 'Total Company Expenses', value: totalAmount, curr: true },
         { metric: 'Company-Paid Expenses', value: companyPaid, curr: true },
         { metric: 'Employee-Paid Expenses', value: empPaid, curr: true },
-        { metric: 'Total Reimbursement Amount (All Statuses)', value: pending + approved + reimbursed, curr: true },
-        { metric: 'Total Amount Owed', value: pending + approved, curr: true },
+        { metric: 'Total Reimbursement Amount (All Statuses)', value: roundCurrency(pending + approved + partialOwed + reimbursed), curr: true },
+        { metric: 'Total Amount Owed', value: roundCurrency(pending + approved + partialOwed), curr: true },
         { metric: 'Pending Approval Amount', value: pending, curr: true },
         { metric: 'Approved Amount', value: approved, curr: true },
-        { metric: 'Reimbursed Amount', value: reimbursed, curr: true },
+        { metric: 'Partially Reimbursed (Owed)', value: partialOwed, curr: true },
+        { metric: 'Reimbursed Amount (Received)', value: reimbursed, curr: true },
         { metric: 'Number of Transactions', value: dataToExport.length, curr: false }
       ];
 
@@ -150,16 +158,25 @@ const Reports: React.FC = () => {
       const empMap: Record<string, any> = {};
       dataToExport.forEach(e => {
         if (e.paidBy === 'Employee' && e.employee) {
-          if (!empMap[e.employee]) empMap[e.employee] = { total: 0, pend: 0, app: 0, reimb: 0 };
-          empMap[e.employee].total += e.amount;
-          const rAmount = e.reimbursementAmount || 0;
-          if (e.reimbursementStatus === 'Pending Approval') empMap[e.employee].pend += rAmount;
-          else if (e.reimbursementStatus === 'Approved') empMap[e.employee].app += rAmount;
-          else if (e.reimbursementStatus === 'Reimbursed') empMap[e.employee].reimb += rAmount;
+          if (!empMap[e.employee]) empMap[e.employee] = { total: 0, pend: 0, app: 0, reimb: 0, owed: 0 };
+          empMap[e.employee].total = roundCurrency(empMap[e.employee].total + e.amount);
+          const { receivedAmount, remainingOwed } = getReimbursementSummary(e);
+          if (e.reimbursementStatus === 'Pending Approval') {
+            empMap[e.employee].pend = roundCurrency(empMap[e.employee].pend + remainingOwed);
+            empMap[e.employee].owed = roundCurrency(empMap[e.employee].owed + remainingOwed);
+          } else if (e.reimbursementStatus === 'Approved') {
+            empMap[e.employee].app = roundCurrency(empMap[e.employee].app + remainingOwed);
+            empMap[e.employee].owed = roundCurrency(empMap[e.employee].owed + remainingOwed);
+          } else if (e.reimbursementStatus === 'Partially Reimbursed') {
+            empMap[e.employee].reimb = roundCurrency(empMap[e.employee].reimb + receivedAmount);
+            empMap[e.employee].owed = roundCurrency(empMap[e.employee].owed + remainingOwed);
+          } else if (e.reimbursementStatus === 'Reimbursed') {
+            empMap[e.employee].reimb = roundCurrency(empMap[e.employee].reimb + receivedAmount);
+          }
         }
       });
       Object.entries(empMap).forEach(([emp, stats]) => {
-        wsEmp.addRow({ emp, total: stats.total, pend: stats.pend, app: stats.app, reimb: stats.reimb, owed: stats.pend + stats.app });
+        wsEmp.addRow({ emp, total: stats.total, pend: stats.pend, app: stats.app, reimb: stats.reimb, owed: stats.owed });
       });
 
       // --- Sheet 4: Category Summary ---
@@ -176,11 +193,13 @@ const Reports: React.FC = () => {
       const catMap: Record<string, any> = {};
       dataToExport.forEach(e => {
         if (!catMap[e.category]) catMap[e.category] = { total: 0, comp: 0, emp: 0, reimb: 0 };
-        catMap[e.category].total += e.amount;
-        if (e.paidBy === 'Company') catMap[e.category].comp += e.amount;
+        catMap[e.category].total = roundCurrency(catMap[e.category].total + e.amount);
+        if (e.paidBy === 'Company') catMap[e.category].comp = roundCurrency(catMap[e.category].comp + e.amount);
         else {
-          catMap[e.category].emp += e.amount;
-          catMap[e.category].reimb += (e.reimbursementAmount || 0);
+          catMap[e.category].emp = roundCurrency(catMap[e.category].emp + e.amount);
+          if (e.reimbursementStatus !== 'Rejected') {
+            catMap[e.category].reimb = roundCurrency(catMap[e.category].reimb + getReimbursementSummary(e).totalReimbursement);
+          }
         }
       });
       Object.entries(catMap).forEach(([cat, stats]) => {
@@ -202,12 +221,21 @@ const Reports: React.FC = () => {
   const previewStats = useMemo(() => {
     let total = 0, owed = 0, pending = 0, approved = 0, reimbursed = 0;
     filteredExpenses.forEach(e => {
-      total += e.amount;
+      total = roundCurrency(total + e.amount);
       if (e.paidBy === 'Employee') {
-        const r = e.reimbursementAmount || 0;
-        if (e.reimbursementStatus === 'Pending Approval') { pending += r; owed += r; }
-        else if (e.reimbursementStatus === 'Approved') { approved += r; owed += r; }
-        else if (e.reimbursementStatus === 'Reimbursed') { reimbursed += r; }
+        const { receivedAmount, remainingOwed } = getReimbursementSummary(e);
+        if (e.reimbursementStatus === 'Pending Approval') {
+          pending = roundCurrency(pending + remainingOwed);
+          owed = roundCurrency(owed + remainingOwed);
+        } else if (e.reimbursementStatus === 'Approved') {
+          approved = roundCurrency(approved + remainingOwed);
+          owed = roundCurrency(owed + remainingOwed);
+        } else if (e.reimbursementStatus === 'Partially Reimbursed') {
+          owed = roundCurrency(owed + remainingOwed);
+          reimbursed = roundCurrency(reimbursed + receivedAmount);
+        } else if (e.reimbursementStatus === 'Reimbursed') {
+          reimbursed = roundCurrency(reimbursed + receivedAmount);
+        }
       }
     });
     return { total, owed, pending, approved, reimbursed };
@@ -273,6 +301,7 @@ const Reports: React.FC = () => {
               <option value="Not Applicable">Not Applicable</option>
               <option value="Pending Approval">Pending Approval</option>
               <option value="Approved">Approved</option>
+              <option value="Partially Reimbursed">Partially Reimbursed</option>
               <option value="Reimbursed">Reimbursed</option>
               <option value="Rejected">Rejected</option>
             </select>

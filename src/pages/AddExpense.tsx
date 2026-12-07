@@ -1,10 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useExpenses, useCategories } from '../store/ExpenseContext';
 import type { Expense, ReimbursementStatus, PaymentMethod, PaidBy } from '../types';
+import { formatCurrency } from '../utils/formatters';
+import {
+  getReimbursementSummary,
+  parseAmountInput,
+  roundCurrency,
+  validateReimbursementAmounts,
+  deriveReimbursementStatus,
+  formatLocalYMD,
+} from '../utils/reimbursement';
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
-import { Calendar as CalendarIcon, CheckCircle, FileText, CreditCard, Paperclip, Wallet, Clock } from 'lucide-react';
+import { Calendar as CalendarIcon, CheckCircle, FileText, CreditCard, Paperclip, Wallet, Clock, AlertCircle } from 'lucide-react';
 import Calculator from '../components/Calculator';
 
 const AddExpense: React.FC = () => {
@@ -17,6 +26,7 @@ const AddExpense: React.FC = () => {
   const [date, setDate] = useState<Date>(new Date());
   const [time, setTime] = useState<Date>(new Date());
   const [reimbursedDate, setReimbursedDate] = useState<Date | null>(null);
+  const [baseUnpaidStatus, setBaseUnpaidStatus] = useState<'Pending Approval' | 'Approved'>('Pending Approval');
 
   const [formData, setFormData] = useState<any>({
     category: categories.length > 0 ? categories[0].name : '',
@@ -29,15 +39,20 @@ const AddExpense: React.FC = () => {
     paidBy: 'Company',
     reimbursementStatus: 'Not Applicable',
     reimbursementAmount: '',
+    reimbursementReceivedAmount: '0',
     receipt: ''
   });
 
   const [success, setSuccess] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isEditing && id) {
       const existing = expenses.find(e => e.id === id);
       if (existing) {
+        const summary = getReimbursementSummary(existing);
+        setBaseUnpaidStatus(existing.reimbursementStatus === 'Approved' ? 'Approved' : 'Pending Approval');
         setFormData({
           category: existing.category,
           paymentMethod: existing.paymentMethod,
@@ -48,7 +63,9 @@ const AddExpense: React.FC = () => {
           notes: existing.notes || '',
           paidBy: existing.paidBy || 'Company',
           reimbursementStatus: existing.reimbursementStatus || 'Not Applicable',
-          reimbursementAmount: existing.reimbursementAmount === undefined ? '' : existing.reimbursementAmount,
+          reimbursementAmount: existing.reimbursementAmount === undefined ? '' : summary.totalReimbursement,
+          reimbursementReceivedAmount: existing.paidBy === 'Employee' ? summary.receivedAmount : 0,
+          receipt: existing.receipt || ''
         });
         try {
           const loadedDate = new Date(existing.date);
@@ -56,11 +73,15 @@ const AddExpense: React.FC = () => {
           setTime(loadedDate);
           if (existing.reimbursedDate) {
             setReimbursedDate(new Date(existing.reimbursedDate));
+          } else {
+            setReimbursedDate(null);
           }
         } catch(e) {}
       }
     }
-  }, [isEditing, id, expenses]);
+    // Load existing record when id changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEditing, id]);
 
   useEffect(() => {
     if (!formData.category && categories.length > 0) {
@@ -68,12 +89,34 @@ const AddExpense: React.FC = () => {
     }
   }, [categories, formData.category]);
 
+  const totalReimbursement = useMemo(
+    () => (formData.paidBy === 'Employee' ? Math.max(0, parseAmountInput(formData.reimbursementAmount)) : 0),
+    [formData.paidBy, formData.reimbursementAmount]
+  );
+
+  const receivedAmount = useMemo(
+    () => (formData.paidBy === 'Employee' ? parseAmountInput(formData.reimbursementReceivedAmount) : 0),
+    [formData.paidBy, formData.reimbursementReceivedAmount]
+  );
+
+  const validationError = useMemo(() => {
+    if (formData.paidBy !== 'Employee' || formData.reimbursementStatus === 'Rejected') return null;
+    return validateReimbursementAmounts(formData.reimbursementAmount, formData.reimbursementReceivedAmount);
+  }, [formData.paidBy, formData.reimbursementStatus, formData.reimbursementAmount, formData.reimbursementReceivedAmount]);
+
+  const remainingAmountOwed = useMemo(() => {
+    if (formData.paidBy !== 'Employee' || formData.reimbursementStatus === 'Rejected') return 0;
+    const clampedReceived = Math.min(totalReimbursement, Math.max(0, receivedAmount));
+    return roundCurrency(Math.max(0, totalReimbursement - clampedReceived));
+  }, [formData.paidBy, formData.reimbursementStatus, totalReimbursement, receivedAmount]);
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
+    setSubmitError(null);
     
     setFormData((prev: any) => {
       let parsedValue: any = value;
-      if (name.includes('amount') || name.includes('Amount')) {
+      if (name === 'amount' || name === 'reimbursementAmount' || name === 'reimbursementReceivedAmount') {
         parsedValue = value === '' ? '' : Number(value);
       }
       
@@ -83,37 +126,108 @@ const AddExpense: React.FC = () => {
         if (value === 'Company') {
           newData.reimbursementStatus = 'Not Applicable';
           newData.reimbursementAmount = '';
+          newData.reimbursementReceivedAmount = 0;
         } else {
+          setBaseUnpaidStatus('Pending Approval');
           newData.reimbursementStatus = 'Pending Approval';
           newData.reimbursementAmount = newData.amount === '' ? '' : newData.amount;
+          newData.reimbursementReceivedAmount = 0;
+        }
+        return newData;
+      }
+
+      if (name === 'reimbursementStatus') {
+        const nextStatus = value as ReimbursementStatus;
+        if (nextStatus === 'Pending Approval' || nextStatus === 'Approved') {
+          setBaseUnpaidStatus(nextStatus);
+          newData.reimbursementReceivedAmount = 0;
+          newData.reimbursementStatus = nextStatus;
+        } else if (nextStatus === 'Reimbursed') {
+          const total = parseAmountInput(newData.reimbursementAmount);
+          newData.reimbursementReceivedAmount = total;
+          newData.reimbursementStatus = 'Reimbursed';
+          if (!reimbursedDate) setReimbursedDate(new Date());
+        } else if (nextStatus === 'Partially Reimbursed') {
+          newData.reimbursementStatus = 'Partially Reimbursed';
+          if (!reimbursedDate && parseAmountInput(newData.reimbursementReceivedAmount) > 0) {
+            setReimbursedDate(new Date());
+          }
+        } else if (nextStatus === 'Rejected') {
+          newData.reimbursementStatus = 'Rejected';
+        }
+        return newData;
+      }
+
+      if (name === 'reimbursementReceivedAmount' || name === 'reimbursementAmount') {
+        if (newData.paidBy === 'Employee' && newData.reimbursementStatus !== 'Rejected') {
+          const nextTotal = parseAmountInput(newData.reimbursementAmount);
+          const nextReceived = parseAmountInput(newData.reimbursementReceivedAmount);
+          const err = validateReimbursementAmounts(newData.reimbursementAmount, newData.reimbursementReceivedAmount);
+          if (!err) {
+            const derived = deriveReimbursementStatus({
+              paidBy: newData.paidBy as PaidBy,
+              currentStatus: newData.reimbursementStatus as ReimbursementStatus,
+              baseUnpaidStatus,
+              totalReimbursement: nextTotal,
+              receivedAmount: nextReceived,
+            });
+            newData.reimbursementStatus = derived;
+            if ((derived === 'Reimbursed' || derived === 'Partially Reimbursed') && !reimbursedDate) {
+              setReimbursedDate(new Date());
+            }
+          }
         }
       }
+
       return newData;
     });
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    setSubmitError(null);
     
     if (formData.amount === '' || formData.amount <= 0) {
-      alert('Please enter a valid amount');
+      setSubmitError('Please enter a valid amount.');
       return;
     }
     if (!formData.description) {
-      alert('Description is required');
+      setSubmitError('Description is required.');
       return;
     }
     if (formData.paidBy === 'Employee' && !formData.employee) {
-      alert('Employee is required for reimbursements.');
+      setSubmitError('Employee is required for reimbursements.');
+      return;
+    }
+    if (validationError) {
+      setSubmitError(validationError);
       return;
     }
 
     const finalDate = new Date(date);
     finalDate.setHours(time.getHours(), time.getMinutes(), 0, 0);
 
-    let rDateString = undefined;
-    if (formData.reimbursementStatus === 'Reimbursed' && reimbursedDate) {
-      rDateString = `${reimbursedDate.getFullYear()}-${String(reimbursedDate.getMonth() + 1).padStart(2, '0')}-${String(reimbursedDate.getDate()).padStart(2, '0')}`;
+    const isEmployee = formData.paidBy === 'Employee';
+    const finalTotal = isEmployee ? roundCurrency(Math.max(0, parseAmountInput(formData.reimbursementAmount))) : undefined;
+    const rawReceived = isEmployee ? roundCurrency(Math.max(0, parseAmountInput(formData.reimbursementReceivedAmount))) : 0;
+    const finalStatus: ReimbursementStatus = isEmployee
+      ? deriveReimbursementStatus({
+          paidBy: 'Employee',
+          currentStatus: formData.reimbursementStatus as ReimbursementStatus,
+          baseUnpaidStatus,
+          totalReimbursement: finalTotal || 0,
+          receivedAmount: formData.reimbursementStatus === 'Rejected' ? 0 : rawReceived,
+        })
+      : 'Not Applicable';
+
+    const finalReceived = isEmployee
+      ? (finalStatus === 'Rejected' ? 0 : roundCurrency(Math.min(finalTotal || 0, rawReceived)))
+      : 0;
+
+    let rDateString: string | undefined = undefined;
+    if (isEmployee && (finalStatus === 'Reimbursed' || (finalStatus === 'Partially Reimbursed' && finalReceived > 0))) {
+      rDateString = formatLocalYMD(reimbursedDate || new Date());
     }
 
     const expenseData: Omit<Expense, 'id'> = {
@@ -123,29 +237,32 @@ const AddExpense: React.FC = () => {
       description: formData.description as string,
       vendor: formData.vendor as string,
       paymentMethod: formData.paymentMethod as PaymentMethod,
-      amount: formData.amount as number,
+      amount: Number(formData.amount),
       paidBy: formData.paidBy as PaidBy,
-      reimbursementStatus: formData.reimbursementStatus as ReimbursementStatus,
-      reimbursementAmount: formData.reimbursementAmount === '' ? undefined : formData.reimbursementAmount,
+      reimbursementStatus: finalStatus,
+      reimbursementAmount: finalTotal,
+      reimbursementReceivedAmount: finalReceived,
       reimbursedDate: rDateString,
-      notes: formData.notes
+      notes: formData.notes,
+      receipt: formData.receipt || undefined,
     };
 
-    if (isEditing && id) {
-      updateExpense({ ...expenseData, id });
-      setSuccess(true);
-      setTimeout(() => {
-        setSuccess(false);
-        navigate('/expenses');
-      }, 1500);
-    } else {
-      addExpense(expenseData);
-      setSuccess(true);
-      setTimeout(() => {
-        setSuccess(false);
-        navigate('/expenses');
-      }, 1500);
+    setIsSubmitting(true);
+    const result = isEditing && id
+      ? await updateExpense({ ...expenseData, id })
+      : await addExpense(expenseData);
+    setIsSubmitting(false);
+
+    if (!result.success) {
+      setSubmitError(result.error || 'Failed to save expense to Supabase. Please try again.');
+      return;
     }
+
+    setSuccess(true);
+    setTimeout(() => {
+      setSuccess(false);
+      navigate('/expenses');
+    }, 1200);
   };
 
   return (
@@ -226,7 +343,7 @@ const AddExpense: React.FC = () => {
 
             <div className="form-row mb-2">
               <div className="form-group">
-                <label className="form-label text-lg font-semibold text-gray-800">Total Amount (₹)</label>
+                <label className="form-label text-lg font-semibold text-[var(--text-main)]">Total Amount (₹)</label>
                 <input 
                   type="number" 
                   name="amount" 
@@ -273,7 +390,7 @@ const AddExpense: React.FC = () => {
             <div className="form-row mb-2">
               <div className="form-group">
                 <label className="form-label">Paid By</label>
-                <select name="paidBy" className="form-control font-medium text-blue-900 bg-blue-50" value={formData.paidBy} onChange={handleChange}>
+                <select name="paidBy" className="form-control font-medium text-[var(--info-text)] bg-[var(--info-bg)]" value={formData.paidBy} onChange={handleChange}>
                   <option value="Company">Company</option>
                   <option value="Employee">Employee</option>
                 </select>
@@ -304,26 +421,77 @@ const AddExpense: React.FC = () => {
                 <div className="form-row mb-4">
                   <div className="form-group">
                     <label className="form-label">Employee</label>
-                    <input type="text" className="form-control bg-gray-50" value={formData.employee} readOnly title="Matches Submitted By" />
+                    <input type="text" className="form-control bg-[var(--surface-hover)] text-[var(--text-secondary)]" value={formData.employee} readOnly title="Matches Submitted By" />
                   </div>
                   <div className="form-group">
                     <label className="form-label">Reimbursement Status</label>
                     <select name="reimbursementStatus" className="form-control" value={formData.reimbursementStatus} onChange={handleChange}>
                       <option value="Pending Approval">Pending Approval</option>
                       <option value="Approved">Approved</option>
+                      <option value="Partially Reimbursed">Partially Reimbursed</option>
                       <option value="Reimbursed">Reimbursed</option>
                       <option value="Rejected">Rejected</option>
                     </select>
                   </div>
                 </div>
                 
-                <div className="form-row mb-2">
-                  <div className="form-group">
-                    <label className="form-label">Reimbursement Amount (₹)</label>
-                    <input type="number" name="reimbursementAmount" className="form-control" value={formData.reimbursementAmount} onChange={handleChange} onWheel={(e) => (e.target as HTMLInputElement).blur()} min="0" step="0.01" />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
+                  <div className="form-group mb-0">
+                    <label className="form-label">Total Reimbursement Amount (₹)</label>
+                    <input
+                      type="number"
+                      name="reimbursementAmount"
+                      className="form-control font-medium"
+                      value={formData.reimbursementAmount}
+                      onChange={handleChange}
+                      onWheel={(e) => (e.target as HTMLInputElement).blur()}
+                      min="0"
+                      step="0.01"
+                    />
                   </div>
-                  {formData.reimbursementStatus === 'Reimbursed' && (
-                    <div className="form-group relative">
+                  <div className="form-group mb-0">
+                    <label className="form-label">Amount Already Received (₹)</label>
+                    <input
+                      type="number"
+                      name="reimbursementReceivedAmount"
+                      className="form-control font-semibold"
+                      value={formData.reimbursementReceivedAmount}
+                      onChange={handleChange}
+                      onWheel={(e) => (e.target as HTMLInputElement).blur()}
+                      min="0"
+                      max={totalReimbursement > 0 ? totalReimbursement : undefined}
+                      step="0.01"
+                      placeholder="0.00"
+                      disabled={formData.reimbursementStatus === 'Rejected'}
+                    />
+                  </div>
+                  <div className="form-group mb-0">
+                    <label className="form-label">Remaining Amount Owed (₹)</label>
+                    <input
+                      type="text"
+                      className={`form-control font-bold bg-[var(--surface-hover)] cursor-not-allowed ${
+                        remainingAmountOwed > 0
+                          ? 'text-orange-600 dark:text-orange-400'
+                          : 'text-[var(--success-text)]'
+                      }`}
+                      value={formatCurrency(remainingAmountOwed)}
+                      readOnly
+                      tabIndex={-1}
+                    />
+                  </div>
+                </div>
+
+                {validationError && (
+                  <div className="mb-4 p-3 rounded-lg bg-[var(--danger-bg)] text-[var(--danger-text)] text-xs font-medium flex items-center gap-2 border border-[var(--danger)]/30">
+                    <AlertCircle size={15} className="shrink-0" />
+                    <span>{validationError}</span>
+                  </div>
+                )}
+
+                {(formData.reimbursementStatus === 'Reimbursed' ||
+                  (formData.reimbursementStatus === 'Partially Reimbursed' && receivedAmount > 0)) && (
+                  <div className="form-row mb-2">
+                    <div className="form-group relative mb-0">
                       <label className="form-label">Reimbursed Date</label>
                       <div className="relative flex items-center">
                         <CalendarIcon className="absolute left-3 text-[var(--text-muted)] pointer-events-none z-10" size={18} />
@@ -336,8 +504,8 @@ const AddExpense: React.FC = () => {
                         />
                       </div>
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -377,6 +545,13 @@ const AddExpense: React.FC = () => {
             </div>
           </div>
 
+          {submitError && (
+            <div className="mb-4 p-3 rounded-lg bg-[var(--danger-bg)] text-[var(--danger-text)] text-sm font-medium flex items-center gap-2 border border-[var(--danger)]/30">
+              <AlertCircle size={16} className="shrink-0" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           <div className="flex justify-between items-center mt-6 mb-8">
             <div>
               {success && (
@@ -386,8 +561,10 @@ const AddExpense: React.FC = () => {
               )}
             </div>
             <div className="flex gap-4">
-              <button type="button" className="btn btn-secondary" onClick={() => navigate('/expenses')}>Cancel</button>
-              <button type="submit" className="btn btn-primary px-8">{isEditing ? 'Save Changes' : 'Add Expense'}</button>
+              <button type="button" className="btn btn-secondary" onClick={() => navigate('/expenses')} disabled={isSubmitting}>Cancel</button>
+              <button type="submit" className="btn btn-primary px-8 disabled:opacity-60" disabled={isSubmitting || Boolean(validationError)}>
+                {isSubmitting ? 'Saving...' : isEditing ? 'Save Changes' : 'Add Expense'}
+              </button>
             </div>
           </div>
         </form>

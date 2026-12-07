@@ -5,6 +5,7 @@ import {
   PieChart, Pie, Cell
 } from 'recharts';
 import { formatCurrency } from '../utils/formatters';
+import { getReimbursementSummary, roundCurrency } from '../utils/reimbursement';
 
 const Analytics: React.FC = () => {
   const { expenses } = useExpenses();
@@ -33,18 +34,24 @@ const Analytics: React.FC = () => {
   const lifecycleData = useMemo(() => {
     let pending = 0;
     let approved = 0;
+    let partialOwed = 0;
     let reimbursed = 0;
     expenses.forEach(e => {
       if (e.paidBy === 'Employee') {
-        const r = e.reimbursementAmount || 0;
-        if (e.reimbursementStatus === 'Pending Approval') pending += r;
-        else if (e.reimbursementStatus === 'Approved') approved += r;
-        else if (e.reimbursementStatus === 'Reimbursed') reimbursed += r;
+        const { receivedAmount, remainingOwed } = getReimbursementSummary(e);
+        if (e.reimbursementStatus === 'Pending Approval') pending = roundCurrency(pending + remainingOwed);
+        else if (e.reimbursementStatus === 'Approved') approved = roundCurrency(approved + remainingOwed);
+        else if (e.reimbursementStatus === 'Partially Reimbursed') {
+          partialOwed = roundCurrency(partialOwed + remainingOwed);
+          reimbursed = roundCurrency(reimbursed + receivedAmount);
+        }
+        else if (e.reimbursementStatus === 'Reimbursed') reimbursed = roundCurrency(reimbursed + receivedAmount);
       }
     });
     return [
       { stage: 'Pending Approval', amount: pending },
       { stage: 'Approved', amount: approved },
+      { stage: 'Partially Reimbursed', amount: partialOwed },
       { stage: 'Reimbursed', amount: reimbursed }
     ];
   }, [expenses]);
@@ -52,8 +59,9 @@ const Analytics: React.FC = () => {
   const employeeOwedData = useMemo(() => {
     const data: Record<string, number> = {};
     expenses.forEach(e => {
-      if (e.paidBy === 'Employee' && ['Pending Approval', 'Approved'].includes(e.reimbursementStatus)) {
-        data[e.employee] = (data[e.employee] || 0) + (e.reimbursementAmount || 0);
+      if (e.paidBy === 'Employee' && ['Pending Approval', 'Approved', 'Partially Reimbursed'].includes(e.reimbursementStatus)) {
+        const { remainingOwed } = getReimbursementSummary(e);
+        data[e.employee] = roundCurrency((data[e.employee] || 0) + remainingOwed);
       }
     });
     return Object.keys(data)
@@ -142,7 +150,18 @@ const Analytics: React.FC = () => {
                 <RechartsTooltip content={<CustomTooltip />} cursor={{fill: 'var(--surface-hover)'}} />
                 <Bar dataKey="amount" radius={[4, 4, 0, 0]}>
                   {lifecycleData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.stage === 'Pending Approval' ? '#F59E0B' : entry.stage === 'Approved' ? '#3B82F6' : '#10B981'} />
+                    <Cell
+                      key={`cell-${index}`}
+                      fill={
+                        entry.stage === 'Pending Approval'
+                          ? '#F59E0B'
+                          : entry.stage === 'Approved'
+                          ? '#3B82F6'
+                          : entry.stage === 'Partially Reimbursed'
+                          ? '#F97316'
+                          : '#10B981'
+                      }
+                    />
                   ))}
                 </Bar>
               </BarChart>

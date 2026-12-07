@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS public.expenses (
     paid_by TEXT NOT NULL DEFAULT 'Company',
     reimbursement_status TEXT NOT NULL DEFAULT 'Not Applicable',
     reimbursement_amount NUMERIC,
+    reimbursement_received_amount NUMERIC DEFAULT 0,
     reimbursed_date TEXT,
     notes TEXT,
     receipt TEXT,
@@ -122,3 +123,17 @@ END $$;
 ALTER PUBLICATION supabase_realtime ADD TABLE public.expenses;
 ALTER PUBLICATION supabase_realtime ADD TABLE public.categories;
 ALTER PUBLICATION supabase_realtime ADD TABLE public.settings;
+
+-- ==============================================================================
+-- Partial Reimbursement Migration (Safe & Idempotent for Existing Databases)
+-- Adds cumulative reimbursement_received_amount tracking without altering
+-- existing expense amounts, IDs, or historical statuses.
+-- ==============================================================================
+ALTER TABLE public.expenses
+ADD COLUMN IF NOT EXISTS reimbursement_received_amount NUMERIC DEFAULT 0;
+
+UPDATE public.expenses
+SET reimbursement_received_amount = COALESCE(reimbursement_amount, amount, 0)
+WHERE paid_by = 'Employee'
+  AND reimbursement_status = 'Reimbursed'
+  AND (reimbursement_received_amount IS NULL OR reimbursement_received_amount = 0);
