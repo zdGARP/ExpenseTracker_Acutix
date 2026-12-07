@@ -1,3 +1,9 @@
 {
-  "name": "expense-manager"
+  "name": "expense-manager",
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
 }
